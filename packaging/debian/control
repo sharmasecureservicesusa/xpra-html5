@@ -1,9 +1,10 @@
 Package: xpra-html5
-Version: 4.2-r882-1
+Version: 22-r0-1
 Source: xpra-html5
 Maintainer: Antoine Martin <antoine@xpra.org>
 Standards-Version: 3.9.3
 Build-Depends: python3
+              ,python3-setuptools
               ,uglifyjs
               ,brotli
               ,libjs-jquery
@@ -11,7 +12,7 @@ Build-Depends: python3
               ,gnome-backgrounds
 Vcs-Git: https://github.com/Xpra-org/xpra-html5
 Vcs-Browser: https://github.com/Xpra-org/xpra-html5
-Section: network
+Section: net
 Priority: optional
 Architecture: all
 Multi-Arch: foreign

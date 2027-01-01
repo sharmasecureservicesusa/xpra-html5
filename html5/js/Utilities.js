@@ -1,794 +1,972 @@
 /*
  * This file is part of Xpra.
- * Copyright (C) 2016-2021 Antoine Martin <antoine@xpra.org>
+ * Copyright (C) 2016 Antoine Martin <antoine@xpra.org>
  * Copyright (c) 2016 Spikes, Inc.
  * Licensed under MPL 2.0, see:
  * http://www.mozilla.org/MPL/2.0/
  *
  */
 
-'use strict';
+// Source-only development switch: never read this from connection settings.
+const LOG_CREDENTIALS = false;
 
 const Utilities = {
-	VERSION : "4.2",
-	REVISION : 882,
-	LOCAL_MODIFICATIONS : 0,
-	BRANCH : "master",
+  VERSION : "22",
+  REVISION : 0,
+  LOCAL_MODIFICATIONS: 0,
+  BRANCH: "v16.x",
 
-	exc : function() {
-		if (console) {
-			console.error.apply(console, arguments);
-		}
-	},
-	error : function() {
-		if (console) {
-			console.error.apply(console, arguments);
-		}
-	},
-	warn : function() {
-		if (console) {
-			console.log.apply(console, arguments);
-		}
-	},
-	log : function() {
-		if (console) {
-			console.log.apply(console, arguments);
-		}
-	},
-	debug : function() {
-		if (console) {
-			console.debug.apply(console, arguments);
-		}
-	},
+  exc: console_error_safe,
+  error: console_error_safe,
+  warn: console_warn_safe,
+  log: console_log_safe,
+  debug: console_debug_safe,
 
-	//these versions should not be redirected:
-	cexc : function() {
-		if (console) {
-			console.error.apply(console, arguments);
-		}
-	},
-	cerror : function() {
-		if (console) {
-			console.error.apply(console, arguments);
-		}
-	},
-	cwarn : function() {
-		if (console) {
-			console.log.apply(console, arguments);
-		}
-	},
-	clog : function() {
-		if (console) {
-			console.log.apply(console, arguments);
-		}
-	},
-	cdebug : function() {
-		if (console) {
-			console.debug.apply(console, arguments);
-		}
-	},
+  //these versions should not be redirected:
+  cexc: console_error_safe,
+  cerror: console_error_safe,
+  cwarn: console_warn_safe,
+  clog: console_log_safe,
+  cdebug: console_debug_safe,
 
-	getHexUUID: function() {
-		const s = [];
-		const hexDigits = "0123456789abcdef";
-		for (let i = 0; i < 36; i++) {
-			if (i==8 || i==13 || i==18 || i==23) {
-				s[i] = "-";
-			}
-			else {
-				s[i] = hexDigits.substr(Math.floor(Math.random() * 0x10), 1);
-			}
-		}
-		return s.join("");
-	},
+  obfuscate(value) {
+    return LOG_CREDENTIALS || value == null ? value : "********";
+  },
 
-	getSalt: function(l) {
-		if(l<32 || l>256) {
-			throw 'invalid salt length';
-		}
-		let s = '';
-		while (s.length<l) {
-			s += Utilities.getHexUUID();
-		}
-		return s.slice(0, l);
-	},
+  obfuscateParameter(prop, value) {
+    if (/^(passwords?\d*|tokens?\d*|key(data)?|encryption[-_]key(data)?|challenge[-_]response|authorization)$/i.test(prop)) {
+      return Utilities.obfuscate(value);
+    }
+    return typeof value === "string" ? Utilities.obfuscateURL(value) : value;
+  },
 
-	xorString: function(str1, str2){
-		let result = '';
-		if(str1.length !== str2.length) {
-			throw 'strings must be equal length';
-		}
-		for(let i = 0; i < str1.length; i++) {
-			result += String.fromCharCode(str1[i].charCodeAt(0) ^ str2[i].charCodeAt(0));
-		}
-		return result;
-	},
+  obfuscateURL(url) {
+    if (LOG_CREDENTIALS) {
+      return url;
+    }
+    // Hide the whole userinfo, including unescaped separators in native-client URIs.
+    return url.replace(/^([a-z][a-z\d+.-]*:\/\/)[\s\S]*@/i, "$1********@")
+      .replace(/([?&#])([^=&#]+)=([^&#]*)/g, (match, separator, prop, value) => {
+        let name;
+        try {
+          name = decodeURIComponent(prop.replace(/\+/g, " "));
+        } catch {
+          // Malformed parameter names must not expose their values in logs.
+          return `${separator}${prop}=********`;
+        }
+        const safe_value = Utilities.obfuscateParameter(name, value);
+        return `${separator}${prop}=${safe_value}`;
+      });
+  },
 
-	trimString: function(str, trimLength){
-		return str.length>trimLength ?
-			str.substring(0, trimLength-3)+"..." :
-			str;
-	},
+  obfuscateSettings(settings) {
+    if (LOG_CREDENTIALS || !settings || typeof settings !== "object" ||
+        ArrayBuffer.isView(settings) || settings instanceof ArrayBuffer) {
+      return settings;
+    }
+    if (Array.isArray(settings)) {
+      return settings.map(value => Utilities.obfuscateSettings(value));
+    }
+    return Object.fromEntries(Object.entries(settings).map(([prop, value]) => [
+      prop, Utilities.obfuscateParameter(prop, Utilities.obfuscateSettings(value)),
+    ]));
+  },
 
-	getPlatformProcessor: function() {
-		//mozilla property:
-		if (navigator.oscpu){
-			return navigator.oscpu;
-		}
-		//ie:
-		if (navigator.hasOwnProperty("cpuClass")) {
-			return navigator.cpuClass;
-		}
-		return 'unknown';
-	},
+  obfuscatePacket(packet) {
+    if (packet[0] === "hello") {
+      return [packet[0], Utilities.obfuscateSettings(packet[1]), ...packet.slice(2)];
+    }
+    return packet;
+  },
 
-	getPlatformName: function() {
-		if (navigator.appVersion.includes('Win')){
-			return 'Microsoft Windows';
-		}
-		if (navigator.appVersion.includes('Mac')){
-			return 'Mac OSX';
-		}
-		if (navigator.appVersion.includes('Linux')){
-			return 'Linux';
-		}
-		if (navigator.appVersion.includes('X11')){
-			return 'Posix';
-		}
-		return 'unknown';
-	},
+  stristrue(v, default_value) {
+    if (!v) {
+      return default_value;
+    }
+    return ["true", "on", "1", "yes", "enabled"].includes(
+      String(v).toLowerCase()
+    );
+  },
 
-	getPlatform: function() {
-		//use python style strings for platforms:
-		if (navigator.appVersion.includes('Win')){
-			return 'win32';
-		}
-		if (navigator.appVersion.includes('Mac')){
-			return 'darwin';
-		}
-		if (navigator.appVersion.includes('Linux')){
-			return 'linux';
-		}
-		if (navigator.appVersion.includes('X11')){
-			return 'posix';
-		}
-		return 'unknown';
-	},
+  removeChars(validChars, inputString) {
+    const regex = new RegExp('[^' + validChars + ']', 'g');
+    return inputString.replace(regex, '');
+  },
 
-	getFirstBrowserLanguage : function () {
-		const nav = window.navigator,
-			browserLanguagePropertyKeys = ['language', 'browserLanguage', 'systemLanguage', 'userLanguage'];
-		let language;
-		// support for HTML 5.1 "navigator.languages"
-		if (Array.isArray(nav.languages)) {
-			for (let i = 0; i < nav.languages.length; i++) {
-				language = nav.languages[i];
-				if (language && language.length) {
-					return language;
-				}
-			}
-		}
-		// support for other well known properties in browsers
-		for (let i = 0; i < browserLanguagePropertyKeys.length; i++) {
-			const prop = browserLanguagePropertyKeys[i];
-			language = nav[prop];
-			//Utilities.debug(prop, "=", language);
-			if (language && language.length) {
-				return language;
-			}
-		}
-		return null;
-	},
+  getHexUUID(length = 32) {
+    // random lowercase hex digits, like the python client:
+    // 32 for `uuid.uuid4().hex`, 64 for the sha256 hexdigest of `get_user_uuid()`
+    const bytes = Utilities.getSecureRandomBytes(Math.ceil(length / 2));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0"))
+      .join("")
+      .slice(0, length);
+  },
 
-	getKeyboardLayout: function() {
-		let v = Utilities.getFirstBrowserLanguage();
-		Utilities.debug("getFirstBrowserLanguage()=", v);
-		if (v==null) {
-			return "us";
-		}
-		let layout = LANGUAGE_TO_LAYOUT[v];
-		if (!layout) {
-			//ie: v="en_GB";
-			v = v.split(',')[0];
-			let l = v.split('-', 2);
-			if (l.length === 1){
-				l = v.split('_', 2);
-			}
-			//ie: "en"
-			layout = l[0].toLowerCase();
-			const tmp = LANGUAGE_TO_LAYOUT[v];
-			if (tmp) {
-				layout = tmp;
-			}
-		}
-		Utilities.debug("getKeyboardLayout()=", layout);
-		return layout;
-	},
+  getSecureRandomBytes(len) {
+    const u = new Uint8Array(len);
+    crypto.getRandomValues(u);
+    return u;
+  },
 
-	canUseWebP : function() {
-	    const elem = document.createElement('canvas');
-	    const ctx = elem.getContext('2d');
-	    if (!ctx) {
-	    	return false;
-	    }
-        return elem.toDataURL('image/webp').indexOf('data:image/webp') == 0;
-	},
+  getSecureRandomString(len) {
+    const u = Utilities.getSecureRandomBytes(len);
+    return String.fromCharCode.apply(null, u);
+  },
 
-	getAudioContextClass : function() {
-		return window.AudioContext || window.webkitAudioContext || window.audioContext;
-	},
+  xorString(string1, string2) {
+    if (string1.length !== string2.length) {
+      throw "strings must be equal length";
+    }
+    let result = "";
+    for (let index = 0; index < string1.length; index++) {
+      const character1 = string1[index];
+      const character2 = string2[index];
+      result += String.fromCharCode(character1.charCodeAt(0) ^ character2.charCodeAt(0));
+    }
+    return result;
+  },
 
-	getAudioContext : function() {
-		if (Utilities.audio_context) {
-			return Utilities.audio_context;
-		}
-		const acc = Utilities.getAudioContextClass();
-		if(!acc) {
-			return null;
-		}
-		Utilities.audio_context = new acc();
-		return Utilities.audio_context;
-	},
+  u8(value) {
+    const type = typeof value;
+    if (type === 'object' && value.constructor === Uint8Array) {
+      return value;
+    }
+    if (type === "string") {
+      return Uint8Array.from(value.split("").map(x => x.charCodeAt()));
+    }
+    return new Uint8Array(value);
+  },
 
-	isMacOS : function() {
-		return navigator.platform.includes('Mac');
-	},
+  xor(str1, str2) {
+    const trimmed_str2 = str2.slice(0, str1.length);
+    return Utilities.xorString(str1, trimmed_str2);
+  },
 
-	isWindows : function() {
-		return navigator.platform.includes('Win');
-	},
+  gendigest(digest, password, salt) {
+    if (digest === "xor") {
+      const trimmed_salt = salt.slice(0, password.length);
+      // Utilities.debug("xoring with trimmed salt:", Utilities.convertToHex(trimmed_salt));
+      return new Promise(function(resolve, reject) {
+        const xored = Utilities.xorString(trimmed_salt, password);
+        resolve(xored);
+      });
+    }
+    if (!digest.startsWith("hmac")) {
+      return new Promise(function(resolve, reject) {
+        reject(new Error("unsupported digest '" + digest + "'"));
+      });
+    }
+    let hash = "SHA-1";
+    if (digest.indexOf("+") > 0) {
+      // "hmac+sha512" -> "sha512"
+      hash = digest.split("+")[1];
+    }
+    hash = hash.toUpperCase();
+    if (hash.startsWith("SHA") && !hash.startsWith("SHA-")) {
+      hash = "SHA-" + hash.substring(3);
+    }
 
-	isLinux : function() {
-		return navigator.platform.includes('Linux');
-	},
+    if (typeof crypto.subtle === "undefined") {
+      // use hmac.js
+      return new Promise(function(resolve, reject) {
+        if (hash !== "SHA-256") {
+          reject(new Error("crypto.subtle API is not available in this context"));
+        }
+        else {
+          value = hmac(Utilities.u8(password), Utilities.u8(salt));
+          resolve(value);
+        }
+      });
+    }
 
+    return new Promise(function(resolve, reject) {
+      Utilities.clog("crypto.subtle=", crypto.subtle);
+      Utilities.clog("crypto.subtle.importKey=", crypto.subtle.importKey);
+      crypto.subtle.importKey("raw", Utilities.u8(password), {
+          name: "HMAC",
+          hash: hash
+        }, false, ["sign", "verify"])
+        .then(
+          (key) => {
+            Utilities.cdebug("imported hmac key: ", Utilities.obfuscate(key));
+            const u8salt = Utilities.u8(salt);
+            crypto.subtle.sign("HMAC", key, u8salt).then(
+              (result) => {
+                const u8digest = new Uint8Array(result);
+                Utilities.clog("hmac result=", Utilities.obfuscate(u8digest));
+                resolve(Utilities.ArrayBufferToString(u8digest));
+              },
+              (error) => {
+                Utilities.clog("hmac signing failed:", error);
+                reject(error);
+              }
+            );
+          },
+          (error) => {
+            Utilities.clog("hmac key import failed:", error);
+            reject(error);
+          }
+        );
+    });
+  },
 
-	isFirefox : function() {
-		const ua = navigator.userAgent.toLowerCase();
-		return ua.includes("firefox");
-	},
-	isOpera : function() {
-		const ua = navigator.userAgent.toLowerCase();
-		return ua.includes("opera");
-	},
-	isSafari : function() {
-		const ua = navigator.userAgent.toLowerCase();
-		return ua.includes("safari") && !ua.includes('chrome');
-	},
-	isEdge : function() {
-		return navigator.userAgent.includes("Edge");
-	},
-	isChrome : function () {
-		const isChromium = window.hasOwnProperty("chrome"),
-			winNav = window.navigator,
-			vendorName = winNav.vendor,
-			isOpera = winNav.userAgent.includes("OPR"),
-			isIEedge = winNav.userAgent.includes("Edge"),
-			isIOSChrome = winNav.userAgent.match("CriOS");
-		  if (isIOSChrome) {
-			  return true;
-		  }
-		  else if (isChromium !== null && isChromium !== undefined && vendorName === "Google Inc." && isOpera === false && isIEedge === false) {
-			  return true;
-		  }
-		  else {
-			  return false;
-		  }
-	},
-	isIE : function() {
-		return navigator.userAgent.includes("MSIE") || navigator.userAgent.includes("Trident/");
-	},
+  trimString(string_, trimLength) {
+    if (!string_) {
+      return "";
+    }
+    return string_.length > trimLength ?
+      `${string_.slice(0, Math.max(0, trimLength - 3))}...` :
+      string_;
+  },
 
-	is_64bit : function() {
-		let _to_check = [] ;
-		if (window.navigator.hasOwnProperty("cpuClass"))
-			_to_check.push((window.navigator.cpuClass + "").toLowerCase());
-		if (window.navigator.platform)
-			_to_check.push((window.navigator.platform + "").toLowerCase());
-		if (navigator.userAgent)
-			_to_check.push((navigator.userAgent + "").toLowerCase());
-		const _64bits_signatures = ["x86_64", "x86-64", "Win64", "x64;", "amd64", "AMD64", "WOW64", "x64_64", "ia64", "sparc64", "ppc64", "IRIX64"];
-		for (let _c=0; _c<_to_check.length; _c++) {
-			for (let _i=0 ; _i<_64bits_signatures.length; _i++) {
-				if (_to_check[_c].indexOf(_64bits_signatures[_i].toLowerCase())!=-1) {
-					return true;
-				}
-			}
-		}
-		return false;
-	},
+  convertToHex(value) {
+    if (value instanceof Uint8Array) {
+      return Utilities.arrayhex(value);
+    }
+    let hex = "";
+    for (let index = 0; index < value.length; index++) {
+      hex += `${value.charCodeAt(index).toString(16).padStart(2, "0")}`;
+    }
+    return hex;
+  },
 
-	isMobile : function () {
-	    return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-	},
+  hexToString(hexval) {
+    const hex = hexval.toString();
+    let str = '';
+    for (let i = 0; i < hex.length; i += 2) {
+      str += String.fromCharCode(parseInt(hex.substr(i, 2), 16));
+    }
+    return str;
+  },
 
-	getSimpleUserAgentString : function() {
-		if (Utilities.isFirefox()) {
-			return "Firefox";
-		}
-		else if (Utilities.isOpera()) {
-			return "Opera";
-		}
-		else if (Utilities.isSafari()) {
-			return "Safari";
-		}
-		else if (Utilities.isChrome()) {
-			return "Chrome";
-		}
-		else if (Utilities.isIE()) {
-			return "MSIE";
-		}
-		else {
-			return "";
-		}
-	},
+  arrayhex(arr) {
+    return Array.from(arr).map((b) => b.toString(16).padStart(2, "0")).join("");
+  },
 
-	getColorGamut : function() {
-		if (!window.matchMedia) {
-			//unknown
-			return "";
-		}
-		else if (window.matchMedia('(color-gamut: rec2020)').matches) {
-			return "rec2020";
-		}
-		else if (window.matchMedia('(color-gamut: p3)').matches) {
-			return "P3";
-		}
-		else if (window.matchMedia('(color-gamut: srgb)').matches) {
-			return "srgb";
-		}
-		else {
-			return "";
-		}
-	},
+  hexarray(hex) {
+    const bytes = new Uint8Array(Math.ceil(hex.length / 2));
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+    }
+    return bytes;
+  },
 
-	isEventSupported : function(event) {
-		let testEl = document.createElement('div');
-		let isSupported;
+  getPlatformProcessor() {
+    //mozilla property:
+    if (navigator.oscpu) {
+      return navigator.oscpu;
+    }
+    //ie:
+    if (Object.hasOwn((navigator, "cpuClass"))) {
+      return navigator.cpuClass;
+    }
+    return "unknown";
+  },
 
-		event = 'on' + event;
-		isSupported = (event in testEl);
+  getPlatformName() {
+    if (navigator.appVersion.includes("Win")) {
+      return "Microsoft Windows";
+    }
+    if (navigator.appVersion.includes("Mac")) {
+      return "Mac OSX";
+    }
+    if (navigator.appVersion.includes("Linux")) {
+      return "Linux";
+    }
+    if (navigator.appVersion.includes("X11")) {
+      return "Posix";
+    }
+    return "unknown";
+  },
 
-		if (!isSupported) {
-			testEl.setAttribute(event, 'return;');
-			isSupported = typeof testEl[event] === 'function';
-		}
-		testEl = null;
-		return isSupported;
-	},
+  getFirstBrowserLanguage() {
+    const nav = window.navigator;
+    const browserLanguagePropertyKeys = [
+      "language",
+      "browserLanguage",
+      "systemLanguage",
+      "userLanguage",
+    ];
+    let language;
+    // support for HTML 5.1 "navigator.languages"
+    if (Array.isArray(nav.languages)) {
+      for (let language of nav.languages) {
+        if (language && language.length > 0) {
+          return language;
+        }
+      }
+    }
+    // support for other well known properties in browsers
+    for (const property of browserLanguagePropertyKeys) {
+      language = nav[property];
+      if (language && language.length > 0) {
+        return language;
+      }
+    }
+    return null;
+  },
 
-	//https://github.com/facebook/fixed-data-table/blob/master/src/vendor_upstream/dom/normalizeWheel.js
-	//BSD license
-	normalizeWheel : function(/*object*/ event) /*object*/ {
-		// Reasonable defaults
-		const PIXEL_STEP  = 10;
-		const LINE_HEIGHT = 40;
-		const PAGE_HEIGHT = 800;
+  getKeyboardLayout() {
+    let v = Utilities.getFirstBrowserLanguage();
+    if (v === null) {
+      return "us";
+    }
+    let layout = LANGUAGE_TO_LAYOUT[v];
+    if (!layout) {
+      //ie: v="en_GB";
+      v = v.split(",")[0];
+      let l = v.split("-", 2);
+      if (l.length === 1) {
+        l = v.split("_", 2);
+      }
+      //ie: "en"
+      layout = l[0].toLowerCase();
+      const temporary = LANGUAGE_TO_LAYOUT[layout];
+      if (temporary) {
+        layout = temporary;
+      }
+    }
+    return layout;
+  },
 
-		let sX = 0, sY = 0;       // spinX, spinY
+  isMacOS() {
+    return navigator.platform.includes("Mac");
+  },
 
-		// Legacy
-		if ('detail'      in event) { sY = event.detail; }
-		if ('wheelDelta'  in event) { sY = -event.wheelDelta / 120; }
-		if ('wheelDeltaY' in event) { sY = -event.wheelDeltaY / 120; }
-		if ('wheelDeltaX' in event) { sX = -event.wheelDeltaX / 120; }
+  isWindows() {
+    return navigator.platform.includes("Win");
+  },
 
-		// side scrolling on FF with DOMMouseScroll
-		if ('axis' in event && event.axis === event.HORIZONTAL_AXIS) {
-			sX = sY;
-			sY = 0;
-		}
+  isFirefox() {
+    const ua = navigator.userAgent.toLowerCase();
+    return ua.includes("firefox");
+  },
+  isOpera() {
+    const ua = navigator.userAgent.toLowerCase();
+    return ua.includes("opera");
+  },
+  isSafari() {
+    const ua = navigator.userAgent.toLowerCase();
+    return ua.includes("safari") && !ua.includes("chrome");
+  },
+  isWebkit() {
+    const ua = navigator.userAgent.toLowerCase();
+    return ua.includes("webkit");
+  },
+  isEdge() {
+    return navigator.userAgent.includes("Edge");
+  },
+  isChrome() {
+    const isChromium = Object.hasOwn(window, "chrome");
+    const winNav = window.navigator;
+    const vendorName = winNav.vendor;
+    const isOpera = winNav.userAgent.includes("OPR");
+    const isIEedge = winNav.userAgent.includes("Edge");
+    const isIOSChrome = winNav.userAgent.match("CriOS");
+    if (isIOSChrome) {
+      return true;
+    } else return isChromium !== null &&
+        isChromium !== undefined &&
+        vendorName === "Google Inc." &&
+        isOpera === false &&
+        isIEedge === false;
+  },
+  isIE() {
+    return (
+      navigator.userAgent.includes("MSIE") ||
+      navigator.userAgent.includes("Trident/")
+    );
+  },
 
-		let pX = sX * PIXEL_STEP; // pixelX
-		let pY = sY * PIXEL_STEP; // pixelY
+  getBrowserName() {
+    if (this.isFirefox()) {
+      return "Firefox";
+    }
+    if (this.isOpera()) {
+      return "Opera";
+    }
+    if (this.isChrome()) {
+      return "Chrome";
+    }
+    if (this.isEdge()) {
+      return "Edge";
+    }
+    if (this.isSafari()) {
+      return "Safari";
+    }
+    return "Unknown";
+  },
 
-		if ('deltaY' in event) { pY = event.deltaY; }
-		if ('deltaX' in event) { pX = event.deltaX; }
+  getOS() {
+    const userAgent = navigator.userAgent;
+    let os = "Unknown";
+    if (userAgent.includes("Windows NT")) {
+      os = "MS Windows";
+    } else if (userAgent.includes("Macintosh") || userAgent.includes("Mac OS X")) {
+      os = "macOS";
+    } else if (userAgent.includes("Android")) {
+      os = "Android";
+    } else if (userAgent.includes("iPhone") || userAgent.includes("iPad")) {
+      os = "iOS/iPadOS";
+    } else if (userAgent.includes("Linux")) {
+      os = "Linux";
+    }
+    return os;
+  },
 
-		if ((pX || pY) && event.deltaMode) {
-			if (event.deltaMode == 1) {          // delta in LINE units
-				pX *= LINE_HEIGHT;
-				pY *= LINE_HEIGHT;
-			} else {                             // delta in PAGE units
-				pX *= PAGE_HEIGHT;
-				pY *= PAGE_HEIGHT;
-			}
-		}
+  is_64bit() {
+    const _to_check = [];
+    if (Object.hasOwn(window.navigator, "cpuClass"))
+      _to_check.push(`${window.navigator.cpuClass}`.toLowerCase());
+    if (window.navigator.platform)
+      _to_check.push(`${window.navigator.platform}`.toLowerCase());
+    if (navigator.userAgent)
+      _to_check.push(`${navigator.userAgent}`.toLowerCase());
+    const _64bits_signatures = [
+      "x86_64",
+      "x86-64",
+      "Win64",
+      "x64;",
+      "amd64",
+      "AMD64",
+      "WOW64",
+      "x64_64",
+      "ia64",
+      "sparc64",
+      "ppc64",
+      "IRIX64",
+    ];
+    for (const a of _to_check) {
+      for (const b of _64bits_signatures) {
+        if (a.includes(b.toLowerCase())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  },
 
-		// Fall-back if spin cannot be determined
-		if (pX && !sX) { sX = (pX < 1) ? -1 : 1; }
-		if (pY && !sY) { sY = (pY < 1) ? -1 : 1; }
+  isMobile() {
+    if (/iphone|ipad|ipod|android/i.test(navigator.userAgent)) {
+      return true;
+    }
+    //iPadOS Safari claims to be a Mac by default ("Request Desktop Website"),
+    //but Macs have no touch screen:
+    return /macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+  },
 
-		return {
-			spinX  : sX,
-			spinY  : sY,
-			pixelX : pX,
-			pixelY : pY,
-			deltaMode : (event.deltaMode || 0),
-			};
-	},
+  getSimpleUserAgentString() {
+    if (Utilities.isFirefox()) {
+      return "Firefox";
+    } else if (Utilities.isOpera()) {
+      return "Opera";
+    } else if (Utilities.isSafari()) {
+      return "Safari";
+    } else if (Utilities.isChrome()) {
+      return "Chrome";
+    } else if (Utilities.isIE()) {
+      return "MSIE";
+    } else {
+      return "";
+    }
+  },
 
-	saveFile : function(filename, data, mimetype) {
-	    const a = document.createElement("a");
-	    a.setAttribute("style", "display: none");
-	    document.body.appendChild(a);
-	    const blob = new Blob([data], mimetype);
-	    const url = window.URL.createObjectURL(blob);
-	    if (navigator.msSaveOrOpenBlob) {
-	    	navigator.msSaveOrOpenBlob(blob, filename);
-	    } else {
-	        a.href = url;
-	        a.download = filename;
-	        a.click();
-	        window.URL.revokeObjectURL(url);
-	    }
-	},
+  getColorGamut() {
+    if (!window.matchMedia) {
+      //unknown
+      return "";
+    } else if (window.matchMedia("(color-gamut: rec2020)").matches) {
+      return "rec2020";
+    } else if (window.matchMedia("(color-gamut: p3)").matches) {
+      return "P3";
+    } else if (window.matchMedia("(color-gamut: srgb)").matches) {
+      return "srgb";
+    } else {
+      return "";
+    }
+  },
 
-	monotonicTime : function() {
-		if (performance) {
-			return Math.round(performance.now());
-		}
-		return Date.now();
-	},
+  isEventSupported(event) {
+    let testElement = document.createElement("div");
+    let isSupported;
 
-	StringToUint8 : function(str) {
-		const u8a = new Uint8Array(str.length);
-		for(let i=0,j=str.length;i<j;++i){
-			u8a[i] = str.charCodeAt(i);
-		}
-		return u8a;
-	},
+    event = `on${event}`;
+    isSupported = event in testElement;
 
-	Uint8ToString : function(u8a){
-		const CHUNK_SZ = 0x8000;
-		const c = [];
-		for (let i=0; i < u8a.length; i+=CHUNK_SZ) {
-			c.push(String.fromCharCode.apply(null, u8a.subarray(i, i+CHUNK_SZ)));
-		}
-		return c.join("");
-	},
+    if (!isSupported) {
+      testElement.setAttribute(event, "return;");
+      isSupported = typeof testElement[event] === "function";
+    }
+    testElement = null;
+    return isSupported;
+  },
 
-	ArrayBufferToBase64 : function(uintArray) {
-		// apply in chunks of 10400 to avoid call stack overflow
-		// https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Function/apply
-		let s = "";
-		const skip = 10400;
-		if (uintArray.subarray) {
-			for (let i=0, len=uintArray.length; i<len; i+=skip) {
-				s += String.fromCharCode.apply(null, uintArray.subarray(i, Math.min(i + skip, len)));
-			}
-		} else {
-			for (let i=0, len=uintArray.length; i<len; i+=skip) {
-				s += String.fromCharCode.apply(null, uintArray.slice(i, Math.min(i + skip, len)));
-			}
-		}
-		return window.btoa(s);
-	},
+  //https://github.com/facebook/fixed-data-table/blob/master/src/vendor_upstream/dom/normalizeWheel.js
+  //BSD license
+  normalizeWheel( /*object*/ event) /*object*/ {
+    // Reasonable defaults
+    const PIXEL_STEP = 10;
+    const LINE_HEIGHT = 40;
+    const PAGE_HEIGHT = 800;
 
-	convertDataURIToBinary : function (dataURI) {
-		const BASE64_MARKER = ';base64,';
-		const base64Index = dataURI.indexOf(BASE64_MARKER) + BASE64_MARKER.length;
-		const base64 = dataURI.substring(base64Index);
-		const raw = window.atob(base64);
-		const rawLength = raw.length;
-		const array = new Uint8Array(new ArrayBuffer(rawLength));
+    let sX = 0;
+    let sY = 0; // spinX, spinY
 
-		for (let i = 0; i < rawLength; i++) {
-			array[i] = raw.charCodeAt(i);
-		}
-		return array;
-	},
+    // Legacy
+    if ("detail" in event) {
+      sY = event.detail;
+    }
+    if ("wheelDelta" in event) {
+      sY = -event.wheelDelta / 120;
+    }
+    if ("wheelDeltaY" in event) {
+      sY = -event.wheelDeltaY / 120;
+    }
+    if ("wheelDeltaX" in event) {
+      sX = -event.wheelDeltaX / 120;
+    }
 
+    // side scrolling on FF with DOMMouseScroll
+    if ("axis" in event && event.axis === event.HORIZONTAL_AXIS) {
+      sX = sY;
+      sY = 0;
+    }
 
-	parseINIString : function (data) {
-	    const regex = {
-	        section: /^\s*\[\s*([^\]]*)\s*\]\s*$/,
-	        param: /^\s*([^=]+?)\s*=\s*(.*?)\s*$/,
-	        comment: /^\s*[;#].*$/
-	    };
-	    const value = {};
-	    const lines = data.split(/[\r\n]+/);
-	    let section = null;
-	    lines.forEach(function(line){
-	        if(regex.comment.test(line)){
-	            return;
-	        }else if(regex.param.test(line)){
-	            const match = line.match(regex.param);
-	            if(section){
-	                value[section][match[1]] = match[2];
-	            }else{
-	                value[match[1]] = match[2];
-	            }
-	        }else if(regex.section.test(line)){
-	            const match = line.match(regex.section);
-	            value[match[1]] = {};
-	            section = match[1];
-	        }else if(line.length == 0 && section){
-	            section = null;
-	        }
-	    });
-	    return value;
-	},
+    let pX = sX * PIXEL_STEP; // pixelX
+    let pY = sY * PIXEL_STEP; // pixelY
 
-	/**
-	 * XmlHttpRequest's getAllResponseHeaders() method returns a string of response
-	 * headers according to the format described here:
-	 * http://www.w3.org/TR/XMLHttpRequest/#the-getallresponseheaders-method
-	 * This method parses that string into a user-friendly key/value pair object.
-	 */
-	ParseResponseHeaders : function(headerStr) {
-		const headers = {};
-		if (!headerStr) {
-			return headers;
-		}
-		const headerPairs = headerStr.split('\u000d\u000a');
-		for (let i = 0; i < headerPairs.length; i++) {
-			const headerPair = headerPairs[i];
-			// Can't use split() here because it does the wrong thing
-			// if the header value has the string ": " in it.
-			const index = headerPair.indexOf('\u003a\u0020');
-			if (index > 0) {
-				const key = headerPair.substring(0, index);
-				const val = headerPair.substring(index + 2);
-				headers[key] = val;
-			}
-		}
-		return headers;
-	},
+    if ("deltaY" in event) {
+      pY = event.deltaY;
+    }
+    if ("deltaX" in event) {
+      pX = event.deltaX;
+    }
 
-	parseParams : function(q) {
-		const params = {};
-		let e;
-		const a = /\+/g,	// Regex for replacing addition symbol with a space
-				r = /([^&=]+)=?([^&]*)/g,
-				d = function (s) { return decodeURIComponent(s.replace(a, " ")); };
-		while (e = r.exec(q))
-				params[d(e[1])] = d(e[2]);
-		return params;
-	},
+    if ((pX || pY) && event.deltaMode) {
+      if (event.deltaMode === 1) {
+        // delta in LINE units
+        pX *= LINE_HEIGHT;
+        pY *= LINE_HEIGHT;
+      } else {
+        // delta in PAGE units
+        pX *= PAGE_HEIGHT;
+        pY *= PAGE_HEIGHT;
+      }
+    }
 
-	getparam : function(prop) {
-		let getParameter = window.location.getParameter;
-		if (!getParameter) {
-			getParameter = function(key) {
-				if (!window.location.queryStringParams)
-					window.location.queryStringParams = Utilities.parseParams(window.location.search.substring(1));
-				return window.location.queryStringParams[key];
-			};
-		}
-		let value = getParameter(prop);
-		try {
-			if (value === undefined && typeof(sessionStorage) !== undefined) {
-				value = sessionStorage.getItem(prop);
-			}
-		}
-		catch (e) {
-			value = null;
-		}
-		return value;
-	},
+    // Fall-back if spin cannot be determined
+    if (pX && !sX) {
+      sX = pX < 1 ? -1 : 1;
+    }
+    if (pY && !sY) {
+      sY = pY < 1 ? -1 : 1;
+    }
 
+    return {
+      spinX: sX,
+      spinY: sY,
+      pixelX: pX,
+      pixelY: pY,
+      deltaMode: event.deltaMode || 0,
+    };
+  },
 
-	getboolparam : function(prop, default_value) {
-		const v = Utilities.getparam(prop);
-		if(v===null) {
-			return default_value;
-		}
-		return ["true", "on", "1", "yes", "enabled"].indexOf(String(v).toLowerCase())!==-1;
-	},
+  saveFile(filename, data, mimetype) {
+    const a = document.createElement("a");
+    a.setAttribute("style", "display: none");
+    document.body.append(a);
+    const blob = new Blob([data], mimetype);
+    const url = window.URL.createObjectURL(blob);
+    if (navigator.msSaveOrOpenBlob) {
+      navigator.msSaveOrOpenBlob(blob, filename);
+    } else {
+      a.href = url;
+      a.download = filename;
+      a.click();
+      window.URL.revokeObjectURL(url);
+    }
+  },
 
-	hasSessionStorage : function() {
-		if (typeof(Storage) === "undefined") {
-			return false;
-		}
-		try {
-			const key = "just for testing sessionStorage support";
-		    sessionStorage.setItem(key, "store-whatever");
-		    sessionStorage.removeItem(key);
-		    return true;
-		}
-		catch (e) {
-			return false;
-		}
-	},
+  StringToUint8(value) {
+    return new TextEncoder().encode(value);
+  },
 
+  Uint8ToString(value) {
+    return new TextDecoder().decode(value);
+  },
 
-	getConnectionInfo : function() {
-		if (!navigator.hasOwnProperty("connection")) {
-			return {};
-		}
-		const c = navigator.connection;
-		const i = {};
-		if (c.type) {
-			i["type"] = c.type;
-		}
-		if (c.hasOwnProperty("effectiveType")) {
-			i["effective-type"] = c.effectiveType;
-		}
-		if (!isNaN(c.downlink) && !isNaN(c.downlink) && c.downlink>0 && isFinite(c.downlink)) {
-			i["downlink"] = Math.round(c.downlink*1000*1000);
-		}
-		if (c.hasOwnProperty("downlinkMax") && !isNaN(c.downlinkMax) && !isNaN(c.downlinkMax) && c.downlinkMax>0 && isFinite(c.downlinkMax)) {
-			i["downlink.max"] = Math.round(c.downlinkMax*1000*1000);
-		}
-		if (!isNaN(c.rtt) && c.rtt>0) {
-			i["rtt"] = c.rtt;
-		}
-		return i;
-	},
+  s(v) {
+    if (v === undefined) {
+      return "";
+    }
+    const type = typeof v;
+    if (type === "object" && v.constructor === Uint8Array) {
+      return Utilities.Uint8ToString(v);
+    }
+    return v.toString();
+  },
 
-	json_action  : function(uri, success_fn, error_fn, username, password) {
-		Utilities.log("json_action(", uri, ", ", success_fn, ", ", error_fn, ")");
-	    var xhr = new XMLHttpRequest();
-	    var url = uri;
-		if (uri.startsWith("/")) {
-			//relative URI
-			url = document.location.href.split("/connect.html")[0] + uri;
-		}
-	    xhr.open('GET', url, true);
-		if (username && password) {
-			xhr.setRequestHeader("Authorization", "Basic " + btoa(username+":"+password));
-		}
-	    xhr.responseType = 'json';
-		xhr.addEventListener("load", function() {
-			Utilities.log("loaded", url, "status", xhr.status);
-			var status = xhr.status;
-			if (status === 200) {
-				success_fn(xhr, xhr.response);
-			}
-			else {
-				Utilities.log(uri, "failed:", status+xhr.response);
-				if (error_fn) {
-					error_fn("failed: "+status+xhr.response);
-				}
-			}
-		});
-		xhr.addEventListener("error", function(e) {
-			Utilities.log(uri, "error:", e);
-			if (error_fn) {
-				error_fn(e);
-			}
-		});
-		xhr.addEventListener("abort", function(e) {
-			Utilities.log(uri, "abort:", e);
-			if (error_fn) {
-				error_fn(e);
-			}
-		});
-		xhr.send();
-		return xhr;
-	},
+  u(v) {
+    if (v === undefined) {
+      return new Uint8Array(0);
+    }
+    const type = typeof v;
+    if (type === 'object' && v.constructor === Uint8Array) {
+      return v;
+    }
+    return Utilities.StringToUint8(v.toString());
+  },
+
+  ArrayBufferToString(uintArray) {
+    // apply in chunks of 10400 to avoid call stack overflow
+    // https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Function/apply
+    let s = "";
+    const skip = 10_400;
+    if (uintArray.subarray) {
+      for (
+        let index = 0, length_ = uintArray.length; index < length_; index += skip
+      ) {
+        s += String.fromCharCode.apply(
+          null,
+          uintArray.subarray(index, Math.min(index + skip, length_))
+        );
+      }
+    } else {
+      for (
+        let index = 0, length_ = uintArray.length; index < length_; index += skip
+      ) {
+        s += String.fromCharCode.apply(
+          null,
+          uintArray.slice(index, Math.min(index + skip, length_))
+        );
+      }
+    }
+    return s;
+  },
+
+  ArrayBufferToBase64(uintArray) {
+    return window.btoa(Utilities.ArrayBufferToString(uintArray));
+  },
+
+  ToBase64(v) {
+    try {
+      return window.btoa(v);
+    } catch {
+      return ArrayBufferToBase64(v);
+    }
+  },
+
+  convertDataURIToBinary(dataURI) {
+    const BASE64_MARKER = ";base64,";
+    const base64Index = dataURI.indexOf(BASE64_MARKER) + BASE64_MARKER.length;
+    const base64 = dataURI.slice(Math.max(0, base64Index));
+    const raw = window.atob(base64);
+    const rawLength = raw.length;
+    const array = new Uint8Array(new ArrayBuffer(rawLength));
+
+    for (let index = 0; index < rawLength; index++) {
+      array[index] = raw.charCodeAt(index);
+    }
+    return array;
+  },
+
+  parseINIString(data) {
+    const regex = {
+      section: /^\s*\[\s*([^\]]*)\s*]\s*$/,
+      param: /^\s*([^=]+?)\s*=\s*(.*?)\s*$/,
+      comment: /^\s*[#;].*$/,
+    };
+    const value = {};
+    const lines = data.split(/[\n\r]+/);
+    let section = null;
+    for (const line of lines) {
+      if (regex.comment.test(line)) {
+        // just continue
+      } else if (regex.param.test(line)) {
+        const match = line.match(regex.param);
+        if (section) {
+          value[section][match[1]] = match[2];
+        } else {
+          value[match[1]] = match[2];
+        }
+      } else if (regex.section.test(line)) {
+        const match = line.match(regex.section);
+        value[match[1]] = {};
+        section = match[1];
+      } else if (line.length === 0 && section) {
+        section = null;
+      }
+    }
+    return value;
+  },
+
+  isSafeHost(host) {
+    return host && ["localhost", "127.0.0.1", "::1"].indexOf(host) >= 0;
+  },
+
+  /**
+   * XmlHttpRequest's getAllResponseHeaders() method returns a string of response
+   * headers according to the format described here:
+   * http://www.w3.org/TR/XMLHttpRequest/#the-getallresponseheaders-method
+   * This method parses that string into a user-friendly key/value pair object.
+   */
+  ParseResponseHeaders(headerString) {
+    const headers = {};
+    if (!headerString) {
+      return headers;
+    }
+    const headerPairs = headerString.split("\u000D\u000A");
+    for (const headerPair of headerPairs) {
+      // Can't use split() here because it does the wrong thing
+      // if the header value has the string ": " in it.
+      const index = headerPair.indexOf("\u003A\u0020");
+      if (index > 0) {
+        const key = headerPair.slice(0, Math.max(0, index));
+        headers[key] = headerPair.slice(Math.max(0, index + 2));
+      }
+    }
+    return headers;
+  },
+
+  parseParams(q) {
+    const parameters = {};
+    let e;
+    const a = /\+/g; // Regex for replacing addition symbol with a space
+    const r = /([^&=]+)=?([^&]*)/g;
+    const d = (s) => {
+      return decodeURIComponent(s.replace(a, " "));
+    };
+    while ((e = r.exec(q))) parameters[d(e[1])] = d(e[2]);
+    return parameters;
+  },
+
+  getparam(property) {
+    let getParameter = window.location.getParameter;
+    if (!getParameter) {
+      getParameter = function(key) {
+        if (!window.location.queryStringParams)
+          window.location.queryStringParams = Utilities.parseParams(
+            window.location.search.slice(1)
+          );
+        return window.location.queryStringParams[key];
+      };
+    }
+
+    let value = getParameter(property);
+
+    if (value === undefined) {
+      try {
+        value = Utilities.getSessionStorageValue(property);
+      } catch {}
+    }
+
+    return value;
+  },
+
+  hasSessionStorage() {
+    if (typeof Storage === "undefined") {
+      return false;
+    }
+    try {
+      const key = "just for testing sessionStorage support";
+      sessionStorage.setItem(key, "store-whatever");
+      sessionStorage.removeItem(key);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  getSessionStorageValue(property) {
+    const params = JSON.parse(sessionStorage.getItem(Utilities.getSessionStoragePrefix()))
+    if (property in params) {
+      return String(params[property]);
+    }
+    return undefined;
+  },
+
+  setSessionStorageValue(property, value) {
+    const prefix = Utilities.getSessionStoragePrefix();
+    let params = JSON.parse(sessionStorage.getItem(prefix)) || {}
+    if (value === null || value === "undefined") {
+      delete params[property];
+    } else {
+      params[property] = String(value);
+    }
+    sessionStorage.setItem(prefix, JSON.stringify(params));
+  },
+
+  clearSessionStorage() {
+    sessionStorage.removeItem(Utilities.getSessionStoragePrefix());
+  },
+
+  getSessionStoragePrefix() {
+    const urlPath = new URL(window.location.href).pathname
+    return urlPath.substring(0, urlPath.lastIndexOf("/"));
+  },
+
+  getConnectionInfo() {
+    if (!navigator.connection) {
+      return {};
+    }
+    const c = navigator.connection;
+    const index = {};
+    if (c.type) {
+      index["type"] = c.type;
+    }
+    if (c.effectiveType) {
+      index["effective-type"] = c.effectiveType;
+    }
+    if (!isNaN(c.downlink) && c.downlink > 0 && isFinite(c.downlink)) {
+      index["downlink"] = Math.round(c.downlink * 1000 * 1000);
+    }
+    if (
+      !isNaN(c.downlinkMax) &&
+      c.downlinkMax > 0 &&
+      isFinite(c.downlinkMax)
+    ) {
+      index["downlink.max"] = Math.round(c.downlinkMax * 1000 * 1000);
+    }
+    if (!isNaN(c.rtt) && c.rtt > 0) {
+      index["rtt"] = c.rtt;
+    }
+    return index;
+  },
+
+  json_action(uri, success_function, error_function, username, password) {
+    const log_uri = Utilities.obfuscateURL(uri);
+    Utilities.log(
+      "json_action(",
+      log_uri,
+      ", ",
+      success_function,
+      ", ",
+      error_function,
+      ")"
+    );
+    const xhr = new XMLHttpRequest();
+    let url = uri;
+    if (uri.startsWith("/")) {
+      //relative URI
+      url = document.location.href.split("/connect.html")[0] + uri;
+    }
+    xhr.open("GET", url, true);
+    if (username && password) {
+      const credentials = btoa(`${username}:${password}`);
+      xhr.setRequestHeader("Authorization", `Basic ${credentials}`);
+    }
+    xhr.responseType = "json";
+    xhr.addEventListener("load", function() {
+      Utilities.log("loaded", Utilities.obfuscateURL(url), "status", xhr.status);
+      const status = xhr.status;
+      if (status === 200) {
+        success_function(xhr, xhr.response);
+      } else {
+        Utilities.log(log_uri, "failed:", status + xhr.response);
+        if (error_function) {
+          error_function(`failed: ${status}${xhr.response}`);
+        }
+      }
+    });
+    xhr.addEventListener("error", function(e) {
+      Utilities.log(log_uri, "error:", e);
+      if (error_function) {
+        error_function(e);
+      }
+    });
+    xhr.addEventListener("abort", function(e) {
+      Utilities.log(log_uri, "abort:", e);
+      if (error_function) {
+        error_function(e);
+      }
+    });
+    xhr.send();
+    return xhr;
+  },
 };
-
-
-const MOVERESIZE_SIZE_TOPLEFT      = 0;
-const MOVERESIZE_SIZE_TOP          = 1;
-const MOVERESIZE_SIZE_TOPRIGHT     = 2;
-const MOVERESIZE_SIZE_RIGHT        = 3;
-const MOVERESIZE_SIZE_BOTTOMRIGHT  = 4;
-const MOVERESIZE_SIZE_BOTTOM       = 5;
-const MOVERESIZE_SIZE_BOTTOMLEFT   = 6;
-const MOVERESIZE_SIZE_LEFT         = 7;
-const MOVERESIZE_MOVE              = 8;
-const MOVERESIZE_SIZE_KEYBOARD     = 9;
-const MOVERESIZE_MOVE_KEYBOARD     = 10;
-const MOVERESIZE_CANCEL            = 11;
-const MOVERESIZE_DIRECTION_STRING = {
-                               0    : "SIZE_TOPLEFT",
-                               1    : "SIZE_TOP",
-                               2    : "SIZE_TOPRIGHT",
-                               3    : "SIZE_RIGHT",
-                               4  	: "SIZE_BOTTOMRIGHT",
-                               5    : "SIZE_BOTTOM",
-                               6   	: "SIZE_BOTTOMLEFT",
-                               7    : "SIZE_LEFT",
-                               8	: "MOVE",
-                               9    : "SIZE_KEYBOARD",
-                               10   : "MOVE_KEYBOARD",
-                               11	: "CANCEL",
-                               };
-const MOVERESIZE_DIRECTION_JS_NAME = {
-        0	: "nw",
-        1	: "n",
-        2	: "ne",
-        3	: "e",
-        4	: "se",
-        5	: "s",
-        6	: "sw",
-        7	: "w",
-        };
 
 //convert a language code into an X11 keyboard layout code:
 const LANGUAGE_TO_LAYOUT = {
-		"en_GB"	: "gb",
-		"en"	: "us",
-		"zh"	: "cn",
-		"af"	: "za",
-		"sq"	: "al",
-		//"ar"	: "ar",
-		//"eu"	: "eu",
-		//"bg"	: "bg",
-		//"be"	: "be",
-		"ca"	: "ca",
-		"zh-TW"	: "tw",
-		"zh-CN"	: "cn",
-		//"zh-HK"	: ??
-		//"zh-SG"	: ??
-		//"hr"	: "hr",
-		"cs"	: "cz",
-		"da"	: "dk",
-		//"nl"	: "nl",
-		"nl-BE"	: "be",
-		"en-US"	: "us",
-		//"en-EG"	: ??
-		"en-AU"	: "us",
-		"en-GB"	: "gb",
-		"en-CA"	: "ca",
-		"en-NZ"	: "us",
-		"en-IE"	: "ie",
-		"en-ZA" : "za",
-		"en-JM" : "us",
-		//"en-BZ"	: ??
-		"en-TT"	: "tr",
-		"et"	: "ee",
-		//"fo"	: "fo",
-		"fa"	: "ir",
-		//"fi"	: "fi",
-		//"fr"	: "fr",
-		"fr-BE"	: "be",
-		"fr-CA"	: "ca",
-		"fr-CH"	: "ch",
-		"fr-LU"	: "fr",
-		//"gd"	: ??
-		"gd-IE"	: "ie",
-		//"de"	: "de",
-		"de-CH"	: "ch",
-		"de-AT"	: "at",
-		"de-LU"	: "de",
-		"de-LI"	: "de",
-		"he"	: "il",
-		"hi"	: "in",
-		//"hu"	: "hu",
-		//"is"	: "is",
-		//"id"	: ??,
-		//"it"	: "it",
-		"it-CH"	: "ch",
-		"ja"	: "jp",
-		"ko"	: "kr",
-		//"lv"	: "lv",
-		//"lt"	: "lt",
-		//"mk"	: "mk",
-		//"mt"	: "mt",
-		//"no"	: "no",
-		//"pl"	: "pl",
-		"pt-BR"	: "br",
-		"pt"	: "pt",
-		//"rm"	: ??,
-		//"ro"	: "ro",
-		//"ro-MO"	: ??,
-		//"ru"	: "ru",
-		///"ru-MI"	: ??,
-		//"sz"	: ??,
-		"sr"	: "rs",
-		//"sk"	: "sk",
-		"sl"	: "si",
-		//"sb"	: ??,
-		"es"	: "es",
-		//"es-AR", "es-GT", "es-CR", "es-PA", "es-DO", "es-MX", "es-VE", "es-CO",
-		//"es-PE", "es-EC", "es-CL", "es-UY", "es-PY", "es-BO", "es-SV", "es-HN",
-		//"es-NI", "es-PR",
-		//"sx"	: ??,
-		"sv"	: "se",
-		"sv-FI"	: "fi",
-		//"th"	: "th",
-		//"ts"	: ??,
-		//"tn"	: ??,
-		"tr"	: "tr",
-		"uk"	: "ua",
-		"ur"	: "pk",
-		//"ve"	: ??,
-		"vi"	: "vn",
-		//"xh"	: "??",
- 		//"ji"	: "??",
-		//"zu"	: "??",
+  en_GB: "gb",
+  en: "us",
+  zh: "cn",
+  af: "za",
+  sq: "al",
+  ca: "ca",
+  "zh-TW": "tw",
+  "zh-CN": "cn",
+  cs: "cz",
+  da: "dk",
+  "nl-BE": "be",
+  "en-US": "us",
+  "en-AU": "us",
+  "en-GB": "gb",
+  "en-CA": "ca",
+  "en-NZ": "us",
+  "en-IE": "ie",
+  "en-ZA": "za",
+  "en-JM": "us",
+  "en-TT": "tr",
+  et: "ee",
+  fa: "ir",
+  "fr-BE": "be",
+  "fr-CA": "ca",
+  "fr-CH": "ch",
+  "fr-LU": "fr",
+  "gd-IE": "ie",
+  "de-CH": "ch",
+  "de-AT": "at",
+  "de-LU": "de",
+  "de-LI": "de",
+  he: "il",
+  hi: "in",
+  "it-CH": "ch",
+  ja: "jp",
+  ko: "kr",
+  "pt-BR": "br",
+  pt: "pt",
+  sr: "rs",
+  sl: "si",
+  es: "es",
+  sv: "se",
+  "sv-FI": "fi",
+  tr: "tr",
+  uk: "ua",
+  ur: "pk",
+  vi: "vn",
+  //Unknown conversions
+  //"en-BZ": ??
+  //"en-EG": ??
+  //"gd": ??
+  //"id": ??
+  //"ji": ??
+  //"rm": ??
+  //"ro-MO": ??
+  //"ru-MI": ??
+  //"sb": ??
+  //"sx": ??
+  //"sz": ??
+  //"ts": ??
+  //"tn": ??
+  //"ve": ??
+  //"xh": ??
+  //"zh-HK": ??
+  //"zh-SG": ??
+  //"zu": ??
 };
+
+function console_debug_safe() {
+  if (console) console.debug.apply(console, arguments);
+}
+
+function console_error_safe() {
+  if (console) console.error.apply(console, arguments);
+}
+
+function console_warn_safe() {
+  if (console) console.warn.apply(console, arguments);
+}
+
+function console_log_safe() {
+  if (console) console.log.apply(console, arguments);
+}
